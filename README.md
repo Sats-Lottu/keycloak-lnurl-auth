@@ -10,7 +10,7 @@ Requisitos de build: Java 21 e Maven. Use o Keycloak **26.8.2** ou uma versão c
 mvn verify
 ```
 
-Copie `target/keycloak-lnurl-auth-0.2.1.jar` para `/opt/keycloak/providers/` e execute `kc.sh build` antes de iniciar a imagem otimizada. Em **Identity providers**, adicione o provedor do tipo `lnurl-auth` e escolha um nome como `Lightning wallet`. Mantenha **Trust Email** e **Store Tokens** desativados. O Keycloak exibe o provedor na tela de login do tema padrão. O JAR inclui os recursos necessários para essa tela e para o fluxo de autenticação.
+Copie `target/keycloak-lnurl-auth-0.3.0.jar` para `/opt/keycloak/providers/` e execute `kc.sh build` antes de iniciar a imagem otimizada. Em **Identity providers**, adicione o provedor do tipo `lnurl-auth` e escolha um nome como `Lightning wallet`. Mantenha **Trust Email** e **Store Tokens** desativados. O Keycloak exibe o provedor na tela de login do tema padrão. O JAR inclui os recursos necessários para essa tela e para o fluxo de autenticação.
 
 Configure o hostname público do Keycloak com HTTPS para que a carteira possa alcançar `/realms/<realm>/broker/<alias>/endpoint/wallet`. Use o mesmo domínio ao atualizar a implantação, pois a carteira usa o domínio para derivar a identidade. O fluxo gera um `k1` de 32 bytes por tentativa e deixa o parâmetro opcional `action` em aberto. O Keycloak decide entre cadastro, login e vinculação. O desafio expira em três minutos, aceita uma única assinatura DER ECDSA válida e só conclui no navegador que iniciou a tentativa.
 
@@ -19,6 +19,8 @@ O provedor permite até cinco verificações por desafio e vinte por IP em cada 
 ## Testes
 
 `mvn verify` confere o vetor Bech32 da LUD‑01, a leitura do QR Code, a validação de assinatura sobre o `k1` bruto e o limite de tentativas. Para validar a instalação, habilite o provedor em um realm com o tema padrão e conclua o login no navegador.
+
+Depois do build, execute `node --test src/test/integration/broker.mjs` com Docker, Node.js 24, curl e OpenSSL. O teste inicia um Keycloak 26.8.2 descartável em loopback e aguarda os três minutos reais do desafio. Ele verifica a expiração antes e depois da assinatura, a rejeição de autorizações repetidas e o isolamento entre sessões. A aprovação só vale para a sessão e a aba do Keycloak que iniciaram o login.
 
 ## Referências e licença
 

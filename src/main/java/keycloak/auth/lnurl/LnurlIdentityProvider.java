@@ -56,7 +56,8 @@ public final class LnurlIdentityProvider extends AbstractIdentityProvider<Identi
         String ticket = randomHex();
         auth.setAuthNote(note(), ticket);
         session.singleUseObjects().put(key("pending", challenge), LIFETIME, Map.of(
-                "ticket", ticket, "expires", Long.toString(now() + LIFETIME)));
+                "ticket", ticket, "session", auth.getParentSession().getId(), "tab", auth.getTabId(),
+                "expires", Long.toString(now() + LIFETIME)));
 
         URI wallet = UriBuilder.fromUri(endpoint).path("wallet")
                 .queryParam("tag", "login").queryParam("k1", challenge).build();
@@ -108,14 +109,19 @@ public final class LnurlIdentityProvider extends AbstractIdentityProvider<Identi
         return HexFormat.of().formatHex(bytes);
     }
 
+    private static boolean active(Map<String, String> proof) {
+        return proof != null && Long.parseLong(proof.getOrDefault("expires", "0")) > now();
+    }
+
     private static long now() {
         return Instant.now().getEpochSecond();
     }
 
     private static boolean walletTransportAllowed(URI endpoint) {
         String host = endpoint.getHost();
+        if (host == null || endpoint.getRawUserInfo() != null) return false;
         return "https".equals(endpoint.getScheme()) ||
-                ("http".equals(endpoint.getScheme()) && host != null && (host.endsWith(".onion") ||
+                ("http".equals(endpoint.getScheme()) && (host.endsWith(".onion") ||
                 isLoopbackHost(host)));
     }
 
@@ -149,7 +155,9 @@ public final class LnurlIdentityProvider extends AbstractIdentityProvider<Identi
             var objects = provider.session.singleUseObjects();
             String pendingKey = provider.key("pending", challenge);
             var pending = objects.get(pendingKey);
-            if (pending == null) return walletResult(false);
+            if (pending == null || pending.get("session") == null || pending.get("tab") == null) {
+                return walletResult(false);
+            }
 
             long expiresAt = Long.parseLong(pending.get("expires"));
             String address = provider.session.getContext().getConnection().getRemoteAddr();
@@ -166,7 +174,8 @@ public final class LnurlIdentityProvider extends AbstractIdentityProvider<Identi
             if (remaining <= 0) return walletResult(false);
 
             objects.put(provider.key("ready", pending.get("ticket")), remaining,
-                    Map.of("subject", publicKey.toLowerCase(Locale.ROOT)));
+                    Map.of("expires", pending.get("expires"), "session", pending.get("session"),
+                            "tab", pending.get("tab"), "subject", publicKey.toLowerCase(Locale.ROOT)));
             return walletResult(true);
         }
 
@@ -175,7 +184,7 @@ public final class LnurlIdentityProvider extends AbstractIdentityProvider<Identi
         @Consumes(MediaType.APPLICATION_FORM_URLENCODED)
         public Response status(@FormParam("ticket") String ticket) {
             boolean ready = Lnurl.matches(Lnurl.CHALLENGE, ticket)
-                    && provider.session.singleUseObjects().contains(provider.key("ready", ticket));
+                    && active(provider.session.singleUseObjects().get(provider.key("ready", ticket)));
             return Response.status(ready ? 204 : 404).header("Cache-Control", "no-store").build();
         }
 
@@ -185,9 +194,16 @@ public final class LnurlIdentityProvider extends AbstractIdentityProvider<Identi
         public Response finish(@FormParam("state") String state, @FormParam("ticket") String ticket) {
             if (state == null || !Lnurl.matches(Lnurl.CHALLENGE, ticket)) return provider.invalid(null);
             var auth = callback.getAndVerifyAuthenticationSession(state);
-            if (!ticket.equals(auth.getAuthNote(provider.note()))) return provider.invalid(auth);
-            var proof = provider.session.singleUseObjects().remove(provider.key("ready", ticket));
-            if (proof == null) return provider.invalid(auth);
+            if (auth == null || !ticket.equals(auth.getAuthNote(provider.note()))) return provider.invalid(auth);
+            var objects = provider.session.singleUseObjects();
+            String readyKey = provider.key("ready", ticket);
+            var ready = objects.get(readyKey);
+            if (!active(ready) || !auth.getParentSession().getId().equals(ready.get("session"))
+                    || !auth.getTabId().equals(ready.get("tab"))) return provider.invalid(auth);
+
+            // Only the request that atomically consumes the proof can finish.
+            var proof = objects.remove(readyKey);
+            if (!active(proof)) return provider.invalid(auth);
 
             provider.session.getContext().setAuthenticationSession(auth);
             auth.removeAuthNote(provider.note());
